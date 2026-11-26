@@ -1,10 +1,11 @@
 """Generate one Kaggle notebook per planned run from a single template.
 
-Usage:  python build_notebooks.py
-Writes week1/, week2/, week3/ next to this tools/ folder.
+Usage:  python build_notebooks.py [week ...]
+Writes week1/ ... week5/ next to this tools/ folder (only the listed weeks if given).
 Only the CONFIG cell differs between notebooks; everything else is identical.
 """
 import json
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -16,13 +17,22 @@ MIT_DIR = '/kaggle/input/datasets/phmnguynkimquyn/smp-mit-b4-weights'
 BACKBONES = {
     'unetpp':        dict(encoder='resnet50', amp=True,  patience=10),
     'manet':         dict(encoder='resnet50', amp=False, patience=10),
-    'upernet':       dict(encoder='mit_b4',   amp=True,  patience=10),
+    'upernet':       dict(encoder='mit_b4',   amp=True,  patience=10, amp_dtype='bfloat16'),  # fp16 gave non-finite losses in R03 (epoch 22)
     'segformer':     dict(encoder='mit_b4',   amp=True,  patience=10, amp_dtype='bfloat16'),  # fp16 diverged (NaN) in R04
     'deeplabv3plus': dict(encoder='resnet50', amp=True,  patience=15),
     'unet':          dict(encoder='resnet50', amp=True,  patience=10),
+    # E1 (week7): recent methods, official code imported from the authors' repositories (see week7/README.md).
+    # Each keeps its authors' optimizer recipe for all three objectives; no early stopping (fixed schedule,
+    # best validation checkpoint), bf16 autocast.
+    'uavidpp':  dict(encoder='dinov3_vitl16', amp=True, amp_dtype='bfloat16', patience=40, epochs=40,
+                     lr='3e-5', wd='1e-3', recipe='uavidpp', grad_clip=0.0),   # UAVid++ (TGRS 2026), README settings
+    'eomt':     dict(encoder='dinov2_vitl14_reg4', amp=True, amp_dtype='bfloat16', patience=50, epochs=50,
+                     lr='1e-4', wd='0.05', recipe='eomt', grad_clip=0.01),     # EoMT (CVPR 2025), official defaults
+    'logcanpp': dict(encoder='repvit_m2_3', amp=True, amp_dtype='bfloat16', patience=50, epochs=50,
+                     lr='1e-4', wd='1e-4', recipe='logcanpp', grad_clip=0.0),  # LOGCAN++ (TGRS 2025), loveda config
 }
 # UNet++ CE+Dice was originally trained with patience 15.
-PATIENCE_OVERRIDE = {('unetpp', 'ced'): 15}
+PATIENCE_OVERRIDE = {('unetpp', 'ced'): 15, ('unetpp', 'ced_d05'): 15, ('unetpp', 'ced_d2'): 15}
 
 RUNS = {
     'week1': [
@@ -43,6 +53,22 @@ RUNS = {
         ('R21', 'manet', 'cefd', 42), ('R22', 'manet', 'adaptive', 42),
         ('R23', 'manet', 'cefd', 2026), ('R24', 'manet', 'adaptive', 2026),
     ],
+    'week5': [
+        ('R25', 'unetpp', 'famo', 123),
+    ],
+    # Revision runs, in priority order (see week6/README.md).
+    'week6': [
+        ('R26', 'unetpp', 'famo', 42), ('R27', 'unetpp', 'unified_focal', 42),
+        ('R28', 'unetpp', 'famo', 2026), ('R29', 'unetpp', 'unified_focal', 2026),
+        ('R30', 'unetpp', 'uw_fixed', 123),
+        ('R31', 'unetpp', 'ced_d05', 123), ('R32', 'unetpp', 'ced_d2', 123),
+    ],
+    # E1: recent methods x objectives (see week7/README.md). 'default' = the loss of the method's own paper.
+    'week7': [
+        ('R33', 'uavidpp', 'default', 123), ('R34', 'uavidpp', 'ced', 123), ('R35', 'uavidpp', 'unified_focal', 123),
+        ('R36', 'eomt', 'default', 123), ('R37', 'eomt', 'ced', 123), ('R38', 'eomt', 'unified_focal', 123),
+        ('R39', 'logcanpp', 'default', 123), ('R40', 'logcanpp', 'ced', 123), ('R41', 'logcanpp', 'unified_focal', 123),
+    ],
 }
 
 # ---------------------------------------------------------------- template
@@ -59,15 +85,18 @@ SESSION_START = time.time()
 RUN_NAME     = '{run_name}'
 MODEL_NAME   = '{model}'
 ENCODER      = '{encoder}'
-LOSS         = '{loss}'        # ce | ced | cef | cefd | adaptive | lovasz | focal_tversky | unified_focal | dwa
+LOSS         = '{loss}'        # ce | ced | cef | cefd | adaptive | lovasz | focal_tversky | unified_focal | dwa | famo | uw_fixed | ced_d05 | ced_d2 | default (week7 models: loss of the method's paper)
 SEED         = {seed}
 USE_AMP      = {amp}
 AMP_DTYPE    = '{amp_dtype}'   # 'float16' (with GradScaler) or 'bfloat16' (fp32 range, no overflow)
 PATIENCE     = {patience}
 
-LR           = 1e-4
-WEIGHT_DECAY = 1e-4
-EPOCHS       = 50
+LR           = {lr}
+WEIGHT_DECAY = {wd}
+EPOCHS       = {epochs}
+RECIPE       = '{recipe}'     # optimizer/schedule: default (AdamW + per-epoch cosine) | uavidpp | eomt | logcanpp
+GRAD_CLIP    = {grad_clip}           # max grad norm, 0 = off (EoMT: 0.01)
+SMOKE        = False          # True: 64 frames, 2 epochs: checks the inputs and prints the time of a full epoch (results_<RUN>_SMOKE.json, ignored by the tables)
 BATCH_SIZE   = 4
 IMG_SIZE     = (768, 1280)
 NUM_WORKERS  = 32
@@ -135,6 +164,11 @@ missing = set(sum(SPLIT_CONFIG.values(), [])) - set(found_seqs)
 assert not missing, f'Missing sequences: {sorted(missing)}'
 print(f'TRAIN {len(train_files):,} | VAL {len(val_files):,} | TEST {len(test_files):,}')
 assert (len(train_files), len(val_files), len(test_files)) == (17454, 4297, 4491), 'Unexpected split sizes'
+FULL_TRAIN_BATCHES, FULL_VAL_BATCHES, EPOCHS_FULL = len(train_files) // BATCH_SIZE, -(-len(val_files) // BATCH_SIZE), EPOCHS
+if globals().get('SMOKE', False):
+    train_files, val_files, test_files = train_files[:16 * BATCH_SIZE], val_files[:8 * BATCH_SIZE], test_files[:8 * BATCH_SIZE]
+    EPOCHS = 2
+    print(f'[SMOKE] {len(train_files)} train / {len(val_files)} val / {len(test_files)} test frames, {EPOCHS} epochs')
 '''))
 
 CELLS.append(('code', r'''import numpy as np
@@ -160,7 +194,8 @@ def fast_rgb_to_mask(rgb_arr):
     return RGB_TO_CLASS_LUT[rgb_arr[..., 0], rgb_arr[..., 1], rgb_arr[..., 2]]
 '''))
 
-CELLS.append(('code', r'''import random
+CELLS.append(('code', r'''import os, random
+os.environ.setdefault('PYTORCH_CUDA_ALLOC_CONF', 'expandable_segments:True')   # less fragmentation; set before CUDA starts
 import torch
 
 def seed_everything(seed):
@@ -238,29 +273,308 @@ val_loader = DataLoader(val_ds, batch_size=BATCH_SIZE, shuffle=False,
 print(f'[OK] Train {len(train_loader)} batches | Val {len(val_loader)} batches')
 '''))
 
+CELLS.append(('code', r'''# ============================================================
+# EXTERNAL MODELS (week7, E1): UAVid++ (TGRS 2026), EoMT (CVPR 2025), LOGCAN++ (TGRS 2025).
+# The model code is imported unmodified from the authors' repositories, attached as Kaggle datasets
+# (see week7/README.md); this cell only wraps them so that every model returns per-pixel logits
+# (B, NUM_CLASSES, H, W) and can be trained with any objective of this study.
+# ============================================================
+import sys, json, types, shutil, importlib.util
+import torch.nn as nn
+import torch.utils.checkpoint
+import torch.nn.functional as F
+
+EXTERNAL_MODELS = ('uavidpp', 'eomt', 'logcanpp')
+INPUT_ROOT = Path('/kaggle/input') if os.path.exists('/kaggle/input') else Path('.')
+EXT_DIR = Path('/kaggle/working/ext') if os.path.exists('/kaggle/working') else Path('ext')
+
+def _walk_inputs():
+    """os.walk over INPUT_ROOT that follows symlinked datasets and skips the Forest image folders (large, no code)."""
+    skip = {os.path.realpath(p) for p in list(globals().get('SUNNY_DIRS', [])) + list(globals().get('OVERCAST_DIRS', []))}
+    seen = set()
+    for dirpath, dirnames, filenames in os.walk(INPUT_ROOT, followlinks=True):
+        real = os.path.realpath(dirpath)
+        if real in skip or real in seen:
+            dirnames[:] = []
+            continue
+        seen.add(real)
+        dirnames.sort()
+        yield dirpath, dirnames, sorted(filenames)
+
+def find_input(suffix, contains=None, check=None):
+    """First file or folder under INPUT_ROOT whose path ends with `suffix`, contains `contains` and passes `check`."""
+    same_name = []
+    for dirpath, dirnames, filenames in _walk_inputs():
+        for name in dirnames + filenames:
+            p = Path(dirpath) / name
+            if name == Path(suffix).name:
+                same_name.append(p.as_posix())
+            # `contains` ignores case and '-' vs '_' (Kaggle turns '_' in dataset names into '-')
+            hit_contains = contains is None or contains.lower().replace('-', '_') in p.as_posix().lower().replace('-', '_')
+            if p.as_posix().endswith(suffix) and hit_contains and (check is None or check(p)):
+                return p
+    tops = sorted({'/'.join(Path(d).relative_to(INPUT_ROOT).parts[:3]) for d, _, _ in _walk_inputs()
+                   if 0 < len(Path(d).relative_to(INPUT_ROOT).parts) <= 3})
+    raise FileNotFoundError(
+        f'No input ends with {suffix!r}' + (f' (containing {contains!r})' if contains else '') + f' under {INPUT_ROOT}.\n'
+        f'  Files named {Path(suffix).name!r}: {same_name[:10] or "none"}\n'
+        f'  Attached input folders: {tops[:40]}\n'
+        '  Attach the dataset listed in week7/README.md (the repository as uploaded, not only a sub-folder or a .zip).')
+
+def load_file_module(name, path):
+    """Import one source file as module `name` (avoids package __init__ files with unrelated dependencies)."""
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+def stub_packages(*names):
+    for n in names:
+        if n not in sys.modules:
+            m = types.ModuleType(n); m.__path__ = []; sys.modules[n] = m
+
+def _is_dinov3_vitl_hf(p):
+    """Hugging Face folder of facebook/dinov3-vitl16-pretrain-lvd1689m (transformers format)."""
+    cfg = p.parent / 'config.json'
+    if not cfg.exists():
+        return False
+    c = json.loads(cfg.read_text())
+    return c.get('model_type') == 'dinov3_vit' and c.get('hidden_size') == 1024 and c.get('num_hidden_layers') == 24
+
+def dinov3_state_dict_from_hf(hf, ref):
+    """Inverse of transformers' convert_dinov3_vit_to_hf.py (ViT models with a plain MLP): Hugging Face keys ->
+    the official DINOv3 keys, q/k/v re-fused into qkv. The converter drops the key bias, which DINOv3 multiplies by
+    zero (bias_mask), so it is restored as zeros; bias_mask and the RoPE periods come from the model's own init (`ref`)."""
+    import re
+    out = {}
+    for k, v in hf.items():
+        if k.startswith('rope_embeddings'):
+            continue
+        k = k[len('model.'):] if k.startswith('model.') else k
+        for pat, rep in [(r'^layer\.(\d+)\.attention\.o_proj', r'blocks.\1.attn.proj'),
+                         (r'^layer\.(\d+)\.attention\.', r'blocks.\1.attn.'),
+                         (r'^layer\.(\d+)\.layer_scale(\d)\.lambda1', r'blocks.\1.ls\2.gamma'),
+                         (r'^layer\.(\d+)\.mlp\.up_proj', r'blocks.\1.mlp.fc1'),
+                         (r'^layer\.(\d+)\.mlp\.down_proj', r'blocks.\1.mlp.fc2'),
+                         (r'^layer\.(\d+)\.', r'blocks.\1.'),
+                         (r'^embeddings\.patch_embeddings\.', 'patch_embed.proj.')]:
+            k = re.sub(pat, rep, k)
+        k = {'embeddings.cls_token': 'cls_token', 'embeddings.mask_token': 'mask_token',
+             'embeddings.register_tokens': 'storage_tokens'}.get(k, k)
+        out[k] = v
+    out['mask_token'] = out['mask_token'].reshape(ref['mask_token'].shape)
+    i = 0
+    while f'blocks.{i}.attn.q_proj.weight' in out:
+        p = f'blocks.{i}.attn.'
+        out[p + 'qkv.weight'] = torch.cat([out.pop(p + 'q_proj.weight'), out.pop(p + 'k_proj.weight'), out.pop(p + 'v_proj.weight')])
+        qb, vb = out.pop(p + 'q_proj.bias'), out.pop(p + 'v_proj.bias')
+        out[p + 'qkv.bias'] = torch.cat([qb, out.pop(p + 'k_proj.bias', torch.zeros_like(qb)), vb])
+        i += 1
+    missing = [k for k in ref if k not in out]
+    assert all(k.endswith('bias_mask') or k.startswith('rope_embed') for k in missing), f'not in the checkpoint: {missing[:10]}'
+    assert not [k for k in out if k not in ref], f'unexpected keys: {[k for k in out if k not in ref][:10]}'
+    out.update({k: ref[k] for k in missing})
+    return out
+
+class UAVidppDinoV3UNet(nn.Module):
+    """UAVid++ (Chiciudean, Nedevschi & Oniga, TGRS 2026): frozen DINOv3 ViT-L/16 (LVD-1689M) and the authors'
+    UNet-inspired head (code/segmentation_heads.py) on the last-layer patch features; logits are upsampled
+    bilinearly to the input size, as in their dinov3_wrapper.py. Only the head is trained."""
+    def __init__(self, num_classes, img_size):
+        super().__init__()
+        # the DINOv3 package folder (holds hub/backbones.py and models/vision_transformer.py), whatever the dataset is called;
+        # its own imports need the folder to be named 'dinov3', so a differently named copy is placed in EXT_DIR
+        pkg = find_input('hub/backbones.py', check=lambda p: (p.parents[1] / 'models' / 'vision_transformer.py').exists()).parents[1]
+        if pkg.name != 'dinov3':
+            dst = EXT_DIR / 'dinov3'
+            if not dst.exists():
+                shutil.copytree(pkg, dst)
+            pkg = dst
+        sys.path.insert(0, str(pkg.parent))
+        from dinov3.hub.backbones import dinov3_vitl16
+        self.backbone = dinov3_vitl16(pretrained=False)
+        # weights: Meta's original file, or the Hugging Face copy (facebook/dinov3-vitl16-pretrain-lvd1689m)
+        try:
+            w = find_input('dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth')
+            sd = torch.load(w, map_location='cpu')
+        except FileNotFoundError:
+            from safetensors.torch import load_file
+            w = find_input('model.safetensors', check=_is_dinov3_vitl_hf)
+            sd = dinov3_state_dict_from_hf(load_file(str(w)), self.backbone.state_dict())
+        self.backbone.load_state_dict(sd, strict=True)
+        print('[DINOv3] ViT-L/16 LVD-1689M weights:', w)
+        for p in self.backbone.parameters():
+            p.requires_grad_(False)
+        heads = load_file_module('uavidpp_segmentation_heads', find_input('code/segmentation_heads.py'))
+        gh, gw = img_size[0] // 16, img_size[1] // 16
+        self.head = heads.UNetHead(self.backbone.embed_dim, num_labels=num_classes, H=gh, W=gw)
+        self.extra = {}
+
+    def train(self, mode=True):
+        super().train(mode)
+        self.backbone.eval()             # frozen backbone stays in inference mode
+        return self
+
+    def forward(self, x):
+        with torch.no_grad():
+            feat = self.backbone.get_intermediate_layers(x, n=1, reshape=True)[0]   # (B, C, H/16, W/16)
+        logits = self.head(feat.permute(0, 2, 3, 1).contiguous())
+        return F.interpolate(logits, size=x.shape[-2:], mode='bilinear', align_corners=False)
+
+class EoMTSemantic(nn.Module):
+    """EoMT (Kerssies et al., CVPR 2025), authors' models/eomt.py: DINOv2-L/14 with 4 registers (timm, patch embedding
+    resampled to 16 as in the official configs), 100 queries, masked attention in the last 4 blocks with mask annealing.
+    The output is the official semantic inference, sum_q sigmoid(mask_q) * softmax(class_q)[c] with the mask logits
+    upsampled to the input size, returned as its log: the arg-max is unchanged, and softmax(log s) = s / sum_c s is the
+    per-pixel class distribution used by the per-pixel objectives. All 5 predictions are kept for deep supervision."""
+    AUX_WEIGHT = 1.0                    # official loss sums all blocks with equal weight
+
+    def __init__(self, num_classes, img_size, num_q=100):
+        super().__init__()
+        import timm
+        root = find_input('models/eomt.py').parents[1]
+        stub_packages('models')
+        load_file_module('models.scale_block', root / 'models' / 'scale_block.py')
+        eomt_mod = load_file_module('models.eomt', root / 'models' / 'eomt.py')
+        w = find_input('model.safetensors', contains='reg4_dinov2')
+        enc = nn.Module()
+        enc.backbone = timm.create_model('vit_large_patch14_reg4_dinov2.lvd142m', pretrained=True,
+                                         pretrained_cfg_overlay=dict(file=str(w)),
+                                         img_size=tuple(img_size), patch_size=16, num_classes=0)
+        # inputs are already ImageNet-normalized by the data pipeline, so EoMT's own normalization is the identity
+        enc.register_buffer('pixel_mean', torch.zeros(1, 3, 1, 1))
+        enc.register_buffer('pixel_std', torch.ones(1, 3, 1, 1))
+        self.net = eomt_mod.EoMT(encoder=enc, num_classes=num_classes, num_q=num_q)
+        self.img_size = tuple(img_size)
+        self.extra = {}
+
+    def to_pixel_logits(self, mask_logits, class_logits):
+        m = F.interpolate(mask_logits, self.img_size, mode='bilinear')
+        s = torch.einsum('bqhw, bqc -> bchw', m.sigmoid(), class_logits.softmax(dim=-1)[..., :-1])
+        return s.float().clamp_min(1e-6).log()
+
+    # Activation checkpointing (training only): the same computation as the authors' EoMT.forward, with each ViT block,
+    # each prediction head call and each full-resolution score map recomputed in the backward pass instead of stored.
+    # Values and gradients are unchanged (tools/check_eomt_checkpointing.py); it is what lets ViT-L at 768 x 1280,
+    # batch 4, fit on a 24 GB GPU.
+    GRAD_CKPT = True
+
+    def _ckpt(self, fn, *args):
+        if self.GRAD_CKPT and self.training and torch.is_grad_enabled():
+            return torch.utils.checkpoint.checkpoint(fn, *args, use_reentrant=False)
+        return fn(*args)
+
+    def _block(self, block, x, attn_mask):
+        x = x + block.ls1(self.net._attn(block.attn, block.norm1(x), attn_mask, rope=None))
+        return x + block.ls2(block.mlp(block.norm2(x)))
+
+    def _predict(self, x):
+        return self.net._predict(self.net.encoder.backbone.norm(x))
+
+    def _net_forward(self, x):
+        net, bb = self.net, self.net.encoder.backbone
+        x = (x - net.encoder.pixel_mean) / net.encoder.pixel_std
+        x = bb._pos_embed(bb.patch_embed(x))
+        first = len(bb.blocks) - net.num_blocks
+        attn_mask, masks, classes = None, [], []
+        for i, block in enumerate(bb.blocks):
+            if i == first:
+                x = torch.cat((net.q.weight[None, :, :].expand(x.shape[0], -1, -1), x), dim=1)
+            if net.masked_attn_enabled and i >= first:
+                m, c = self._ckpt(self._predict, x)
+                masks.append(m)
+                classes.append(c)
+                attn_mask = net._attn_mask(x, m, i)          # mask annealing draws its random queries here, as in EoMT
+            x = self._ckpt(self._block, block, x, attn_mask)
+        m, c = self._ckpt(self._predict, x)
+        return masks + [m], classes + [c]
+
+    def forward(self, x):
+        masks, classes = self._net_forward(x) if self.GRAD_CKPT else self.net(x)
+        self.extra = {'mask_logits': masks, 'class_logits': classes}
+        return self._ckpt(self.to_pixel_logits, masks[-1], classes[-1])
+
+    def aux_logits(self):
+        ex = self.extra
+        return [self._ckpt(self.to_pixel_logits, m, c) for m, c in zip(ex['mask_logits'][:-1], ex['class_logits'][:-1])]
+
+    def on_train_step(self, step, total):
+        # official mask annealing: block i goes from 1 to 0 (poly 0.9) between (i+1)/6 and (i+2)/6 of training
+        # (Cityscapes config: start steps 3317, 6634, 9951, 13268 of ~19,900)
+        for i in range(self.net.num_blocks):
+            s, e = (i + 1) * total / 6, (i + 2) * total / 6
+            p = 1.0 if step < s else 0.0 if step >= e else (1.0 - (step - s) / (e - s)) ** 0.9
+            self.net.attn_mask_probs[i] = p
+
+class LoGCANPlusPlus(nn.Module):
+    """LOGCAN++ (Ma et al., TGRS 2025), authors' rssegmentation code and configs/loveda/logcanplus.py: RepViT-M2.3
+    (distilled ImageNet weights, out_indices [7, 15, 51, 54], frozen BN statistics as in their RepViT.train) +
+    LoGCANPlus_Head (96 channels, 8 heads, 4x4 patches) + 1x1 classifier; main output x4, auxiliary coarse prediction x32."""
+    AUX_WEIGHT = 0.8                    # official loss: CE(main) + 0.8 CE(aux)
+
+    def __init__(self, num_classes):
+        super().__init__()
+        head_path = find_input('rsseg/models/segheads/logcanplus_head.py')
+        root = head_path.parents[3]
+        stub_packages('rsseg', 'rsseg.models', 'rsseg.models.basemodules', 'rsseg.models.backbones', 'rsseg.models.segheads')
+        load_file_module('rsseg.models.basemodules.dysample', root / 'rsseg/models/basemodules/dysample.py')
+        head_mod = load_file_module('rsseg.models.segheads.logcanplus_head', head_path)
+        repvit_mod = load_file_module('rsseg.models.backbones.repvit', root / 'rsseg/models/backbones/repvit.py')
+        w = find_input('repvit_m2_3_distill_450e.pth')
+        self.backbone = repvit_mod.repvit_m2_3(init_cfg=dict(type='Pretrained', checkpoint=str(w)),
+                                               out_indices=[7, 15, 51, 54])
+        self.seghead = head_mod.LoGCANPlus_Head(transform_channel=96, in_channel=[80, 160, 320, 640],
+                                                num_class=num_classes, num_heads=8, patch_size=(4, 4))
+        self.classifier = nn.Conv2d(96, num_classes, kernel_size=1)     # Base_Classifier
+        self.extra = {}
+
+    def forward(self, x):
+        out, aux = self.seghead(self.backbone(x))
+        self.extra = {'aux': F.interpolate(aux, scale_factor=32, mode='bilinear')}
+        return F.interpolate(self.classifier(out), scale_factor=4, mode='bilinear')
+
+    def aux_logits(self):
+        return [self.extra['aux']]
+
+def build_external_model(name):
+    if name == 'uavidpp':
+        return UAVidppDinoV3UNet(NUM_CLASSES, IMG_SIZE)
+    if name == 'eomt':
+        return EoMTSemantic(NUM_CLASSES, IMG_SIZE)
+    if name == 'logcanpp':
+        assert IMG_SIZE[0] % 128 == 0 and IMG_SIZE[1] % 128 == 0, 'LOGCAN++ needs H, W divisible by 32 x 4 patches'
+        return LoGCANPlusPlus(NUM_CLASSES)
+    raise ValueError(name)
+'''))
+
 CELLS.append(('code', r'''import shutil, glob
 import torch.nn as nn
 import segmentation_models_pytorch as smp
 
-CACHE_DIR = '/root/.cache/torch/hub/checkpoints/'
-os.makedirs(CACHE_DIR, exist_ok=True)
-cache_name = {'resnet50': 'resnet50-19c8e357.pth', 'mit_b4': 'mit_b4.pth'}[ENCODER]
-pth_files = glob.glob(os.path.join(ENCODER_WEIGHT_DIR, '*.pth'))
-if pth_files and not os.path.exists(os.path.join(CACHE_DIR, cache_name)):
-    shutil.copy(pth_files[0], os.path.join(CACHE_DIR, cache_name))
-print('[OK] encoder weights:', pth_files[:1] or 'download from internet')
+if MODEL_NAME in EXTERNAL_MODELS:
+    model = build_external_model(MODEL_NAME).to(DEVICE)
+else:
+    CACHE_DIR = '/root/.cache/torch/hub/checkpoints/'
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    cache_name = {'resnet50': 'resnet50-19c8e357.pth', 'mit_b4': 'mit_b4.pth'}[ENCODER]
+    pth_files = glob.glob(os.path.join(ENCODER_WEIGHT_DIR, '*.pth'))
+    if pth_files and not os.path.exists(os.path.join(CACHE_DIR, cache_name)):
+        shutil.copy(pth_files[0], os.path.join(CACHE_DIR, cache_name))
+    print('[OK] encoder weights:', pth_files[:1] or 'download from internet')
 
-MODELS = {
-    'unet':          smp.Unet,
-    'unetpp':        smp.UnetPlusPlus,
-    'deeplabv3plus': smp.DeepLabV3Plus,
-    'segformer':     smp.Segformer,
-    'manet':         smp.MAnet,
-    'upernet':       smp.UPerNet,
-}
-model = MODELS[MODEL_NAME](encoder_name=ENCODER, encoder_weights='imagenet',
-                           in_channels=3, classes=NUM_CLASSES).to(DEVICE)
-print(f'[MODEL] {MODEL_NAME}/{ENCODER} | params {sum(p.numel() for p in model.parameters()):,}')
+    MODELS = {
+        'unet':          smp.Unet,
+        'unetpp':        smp.UnetPlusPlus,
+        'deeplabv3plus': smp.DeepLabV3Plus,
+        'segformer':     smp.Segformer,
+        'manet':         smp.MAnet,
+        'upernet':       smp.UPerNet,
+    }
+    model = MODELS[MODEL_NAME](encoder_name=ENCODER, encoder_weights='imagenet',
+                               in_channels=3, classes=NUM_CLASSES).to(DEVICE)
+print(f'[MODEL] {MODEL_NAME}/{ENCODER} | params {sum(p.numel() for p in model.parameters()):,} '
+      f'| trainable {sum(p.numel() for p in model.parameters() if p.requires_grad):,}')
 '''))
 
 CELLS.append(('code', r'''from tqdm import tqdm
@@ -270,6 +584,171 @@ CELLS.append(('code', r'''from tqdm import tqdm
 class_weights = torch.tensor([0.2260, 0.2128, 0.1355, 1.4142, 0.9162, 0.1129,
                               0.9421, 1.6558, 1.8006, 1.7720, 1.8119],
                              dtype=torch.float32).to(DEVICE)
+'''))
+
+CELLS.append(('code', r'''# ============================================================
+# OBJECTIVES AND OPTIMIZERS OF THE WEEK7 METHODS (LOSS = 'default', RECIPE != 'default')
+# ============================================================
+import math
+
+# Pixel frequencies (%) of the 10 classes on the training split (Section 4.1 / Fig. 1 of the manuscript).
+TRAIN_FREQ = [15.21, 16.36, 28.33, 0.57, 1.99, 35.41, 1.88, 0.19, 0.0131, 0.045]
+
+class PlainCE(nn.Module):
+    """Unweighted cross-entropy (LOGCAN++ default; auxiliary term added by AuxSupervision)."""
+    def __init__(self):
+        super().__init__()
+        self.ce = nn.CrossEntropyLoss(ignore_index=EMPTY_CLASS)
+
+    def forward(self, logits, targets):
+        l = self.ce(logits, targets)
+        return l, {'focal': 0.0, 'dice': 0.0, 'ce': l.item(), 'w_focal': 0.0, 'w_dice': 0.0, 'w_ce': 1.0}
+
+    def get_weights(self):
+        return {'w_focal': 0.0, 'w_dice': 0.0, 'w_ce': 1.0}
+
+class UAVidppJointLoss(nn.Module):
+    """UAVid++ JointLoss (code/loss.py, lambda_ce = lambda_dice = lambda_b = 1): CE with class weights
+    1/sqrt(f_c), normalized to sum to the number of classes (utils.compute_class_weights), plus their soft Dice
+    (softmax, smooth 1, sums over the batch, mean over the classes, ignored pixels masked). Their third term, a
+    class-balanced boundary IoU, is computed from the arg-max with NumPy and carries no gradient, so leaving it
+    out gives the same parameter updates."""
+    def __init__(self, smooth=1.0):
+        super().__init__()
+        f = torch.tensor(TRAIN_FREQ) / sum(TRAIN_FREQ)
+        w = 1.0 / torch.sqrt(f + 1e-6)
+        w = w / w.sum() * len(TRAIN_FREQ)
+        self.register_buffer('w', torch.cat([w, torch.zeros(1)]))   # Empty is ignored anyway
+        self.smooth = smooth
+
+    def forward(self, logits, targets):
+        logits = logits.float()
+        l_ce = F.cross_entropy(logits, targets, weight=self.w, ignore_index=EMPTY_CLASS)
+        probs = logits.softmax(1)
+        valid = (targets != EMPTY_CLASS).float()
+        dice = []
+        for c in range(NUM_CLASSES - 1):
+            t = (targets == c).float() * valid
+            p = probs[:, c] * valid
+            dice.append((2 * (p * t).sum() + self.smooth) / (p.sum() + t.sum() + self.smooth))
+        l_dice = 1.0 - torch.stack(dice).mean()
+        return l_ce + l_dice, {'focal': 0.0, 'dice': l_dice.item(), 'ce': l_ce.item(),
+                               'w_focal': 0.0, 'w_dice': 1.0, 'w_ce': 1.0}
+
+    def get_weights(self):
+        return {'w_focal': 0.0, 'w_dice': 1.0, 'w_ce': 1.0}
+
+class EoMTMaskClassificationLoss(nn.Module):
+    """EoMT default (training/mask_classification_loss.py, Mask2Former loss from transformers): Hungarian matching,
+    then 5 * mask BCE + 5 * mask Dice (12,544 sampled points) + 2 * class CE (no-object weight 0.1), summed over the
+    5 predictions. One target mask per class present in the image; Empty pixels belong to no mask.
+    Logged as: 'focal' column = mask BCE, 'dice' = mask Dice, 'ce' = class CE (sums over the 5 predictions)."""
+    handles_aux = True
+    COEF = {'mask': 5.0, 'dice': 5.0, 'cross_entropy': 2.0}
+
+    def __init__(self, model_):
+        super().__init__()
+        mod = load_file_module('eomt_mask_classification_loss', find_input('training/mask_classification_loss.py'))
+        self.m2f = mod.MaskClassificationLoss(num_points=12544, oversample_ratio=3.0, importance_sample_ratio=0.75,
+                                              mask_coefficient=5.0, dice_coefficient=5.0, class_coefficient=2.0,
+                                              num_labels=NUM_CLASSES, no_object_coefficient=0.1)
+        self._model = [model_]          # a list, so that the model is not registered as a sub-module
+
+    def forward(self, logits, targets):
+        tgts = []
+        for t in targets:
+            labels = torch.unique(t)
+            labels = labels[labels != EMPTY_CLASS]
+            tgts.append({'masks': torch.stack([t == l for l in labels]), 'labels': labels})
+        ex = self._model[0].extra
+        total, parts = 0.0, {'mask': 0.0, 'dice': 0.0, 'cross_entropy': 0.0}
+        for m, c in zip(ex['mask_logits'], ex['class_logits']):
+            for key, value in self.m2f(masks_queries_logits=m.float(), targets=tgts, class_queries_logits=c.float()).items():
+                k = next(k for k in self.COEF if k in key)
+                total = total + self.COEF[k] * value
+                parts[k] += value.item()
+        return total, {'focal': parts['mask'], 'dice': parts['dice'], 'ce': parts['cross_entropy'],
+                       'w_focal': 5.0, 'w_dice': 5.0, 'w_ce': 2.0}
+
+    def get_weights(self):
+        return {'w_focal': 5.0, 'w_dice': 5.0, 'w_ce': 2.0}
+
+def build_default_criterion():
+    if MODEL_NAME == 'uavidpp':
+        return UAVidppJointLoss()
+    if MODEL_NAME == 'eomt':
+        return EoMTMaskClassificationLoss(model)
+    if MODEL_NAME == 'logcanpp':
+        return PlainCE()
+    raise ValueError(f"LOSS = 'default' is defined only for {EXTERNAL_MODELS}")
+
+class AuxSupervision(nn.Module):
+    """Applies the objective also to the model's auxiliary outputs, as each method's own loss does:
+    LOGCAN++ coarse prediction (weight 0.8), EoMT intermediate blocks (weight 1)."""
+    def __init__(self, base, model_, weight):
+        super().__init__()
+        self.base, self._model, self.weight = base, [model_], weight
+
+    def forward(self, logits, targets):
+        loss, comp = self.base(logits, targets)
+        for a in self._model[0].aux_logits():
+            loss = loss + self.weight * self.base(a, targets)[0]
+        return loss, comp
+
+    def get_weights(self):
+        return self.base.get_weights()
+
+def attach_aux(criterion_):
+    if not hasattr(model, 'aux_logits') or getattr(criterion_, 'handles_aux', False):
+        return criterion_
+    assert not list(criterion_.parameters()) and not any(hasattr(criterion_, a) for a in ('end_epoch', 'after_step')), \
+        'learned or stateful loss weighting is not supported for models with auxiliary outputs'
+    return AuxSupervision(criterion_, model, model.AUX_WEIGHT)
+
+def build_optimizer(model_, criterion_):
+    """Returns (optimizer, scheduler, step_per_iteration)."""
+    params = list(model_.parameters()) + list(criterion_.parameters())
+    if RECIPE == 'default':             # all earlier runs: AdamW + cosine per epoch
+        opt = torch.optim.AdamW(params, lr=LR, weight_decay=WEIGHT_DECAY)
+        return opt, torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=EPOCHS, eta_min=1e-6), False
+    trainable = [p for p in params if p.requires_grad]
+    total = EPOCHS * len(train_loader)
+    if RECIPE == 'uavidpp':             # AdamW, linear warmup over 5 epochs (from 0.1 x lr), cosine to 1e-6, per step
+        opt = torch.optim.AdamW(trainable, lr=LR, weight_decay=WEIGHT_DECAY)
+        warm = min(5 * len(train_loader), total // 2)
+        sched = torch.optim.lr_scheduler.SequentialLR(opt, [
+            torch.optim.lr_scheduler.LinearLR(opt, start_factor=0.1, end_factor=1.0, total_iters=warm),
+            torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=total - warm, eta_min=1e-6)], milestones=[warm])
+        return opt, sched, True
+    if RECIPE == 'logcanpp':            # AdamW, poly 0.9 per epoch
+        opt = torch.optim.AdamW(trainable, lr=LR, weight_decay=WEIGHT_DECAY)
+        return opt, torch.optim.lr_scheduler.LambdaLR(opt, lambda e: (1 - e / EPOCHS) ** 0.9), False
+    if RECIPE == 'eomt':                # official configure_optimizers: layer-wise lr decay 0.8, two-stage warmup, poly 0.9
+        backbone = model_.net.encoder.backbone
+        enc_names = {n for n, _ in backbone.named_parameters()}
+        n_blocks, block_i, bb_groups, other_groups = len(backbone.blocks), len(backbone.blocks), [], []
+        prefix = 'net.encoder.backbone.'
+        for name, p in reversed(list(model_.named_parameters())):
+            lr = LR
+            if name.startswith(prefix) and name[len(prefix):] in enc_names:
+                parts, is_block = name.split('.'), False
+                for i, k in enumerate(parts):
+                    if k == 'blocks':
+                        block_i, is_block = int(parts[i + 1]), True
+                if is_block or block_i == 0:
+                    lr *= 0.8 ** (n_blocks - 1 - block_i)
+                if 'backbone.norm' in name:
+                    lr = LR
+                bb_groups.append({'params': [p], 'lr': lr})
+            else:
+                other_groups.append({'params': [p], 'lr': lr})
+        other_groups += [{'params': [p], 'lr': LR} for p in criterion_.parameters()]
+        opt = torch.optim.AdamW(bb_groups + other_groups, weight_decay=WEIGHT_DECAY)
+        sched_mod = load_file_module('eomt_schedule', find_input('training/two_stage_warmup_poly_schedule.py'))
+        sched = sched_mod.TwoStageWarmupPolySchedule(opt, num_backbone_params=len(bb_groups), warmup_steps=(500, 1000),
+                                                     total_steps=total, poly_power=0.9)
+        return opt, sched, True
+    raise ValueError(RECIPE)
 '''))
 
 CELLS.append(('code', r'''# ============================================================
@@ -423,22 +902,86 @@ class DWALoss(nn.Module):
     def get_weights(self):
         return {f'w_{k}': self.lam[i].item() for i, k in enumerate(self.KEYS)}
 
+class FAMOLoss(nn.Module):
+    """FAMO (Liu et al., NeurIPS 2023) over CE, Focal and Dice, following the official code (Cranial-XIX/FAMO):
+      loss = sum_k z_k log L_k / c,  z = softmax(xi),  c = sum_k z_k / L_k  (c detached, min losses = 0)
+    so the gradient weights each raw term by w_k = z_k / (c L_k), with sum_k w_k = 1 (logged as w_*).
+    After every optimizer step, xi is updated by Adam (lr 0.025, weight decay gamma = 0.01, the official
+    Cityscapes setting) from the decrease of log L_k on the same batch, measured by one extra no-grad
+    forward pass in train mode, as in the official training loop. Adam is written out so that its state
+    is part of state_dict and survives resume."""
+    KEYS = ('ce', 'focal', 'dice')
+
+    def __init__(self, w_lr=0.025, gamma=0.01, eps=1e-8):
+        super().__init__()
+        self.w_lr, self.gamma, self.eps = w_lr, gamma, eps
+        self.ce, self.focal, self.dice = make_ce(), make_focal(), make_dice()
+        self.register_buffer('xi', torch.zeros(3))
+        self.register_buffer('adam_m', torch.zeros(3))
+        self.register_buffer('adam_v', torch.zeros(3))
+        self.register_buffer('adam_t', torch.zeros((), dtype=torch.long))
+        self.prev = None
+
+    def terms(self, logits, targets):
+        return torch.stack([self.ce(logits, targets), self.focal(logits, targets),
+                            self.dice(logits, targets)]).float()
+
+    def forward(self, logits, targets):
+        l = self.terms(logits, targets)
+        z = torch.softmax(self.xi, 0)
+        D = l + self.eps
+        c = (z / D).sum().detach()
+        loss = (D.log() * z / c).sum()
+        if self.training:
+            self.prev = l.detach()
+        w = z / (c * D.detach())
+        return loss, {**{k: l[i].item() for i, k in enumerate(self.KEYS)},
+                      **{f'w_{k}': w[i].item() for i, k in enumerate(self.KEYS)}}
+
+    @torch.no_grad()
+    def after_step(self, model_, imgs, masks):
+        if self.prev is None:
+            return
+        with torch.amp.autocast('cuda', dtype=AMP_DTYPE_T, enabled=USE_AMP):
+            cur = self.terms(model_(imgs), masks)
+        if not torch.isfinite(cur).all():
+            return
+        delta = (self.prev + self.eps).log() - (cur + self.eps).log()
+        z = torch.softmax(self.xi, 0)
+        g = z * (delta - (z * delta).sum()) + self.gamma * self.xi     # softmax Jacobian^T delta + L2 (torch Adam)
+        self.adam_t += 1
+        t = self.adam_t.item()
+        self.adam_m.mul_(0.9).add_(0.1 * g)
+        self.adam_v.mul_(0.999).add_(0.001 * g * g)
+        denom = (self.adam_v / (1 - 0.999 ** t)).sqrt() + 1e-8
+        self.xi -= self.w_lr * self.adam_m / (1 - 0.9 ** t) / denom
+        self.prev = None
+
+    def get_weights(self):
+        z = torch.softmax(self.xi, 0)
+        return {f'z_{k}': z[i].item() for i, k in enumerate(self.KEYS)}
+
 def build_criterion(name):
     if name == 'ce':            return FixedWeightLoss(1.0, 0.0, 0.0)
     if name == 'ced':           return FixedWeightLoss(1.0, 0.0, 1.0)
     if name == 'cef':           return FixedWeightLoss(1.0, 1.0, 0.0)
     if name == 'cefd':          return FixedWeightLoss(1.0, 1.0, 1.0)
+    # uncertainty weighting's final effective weights (UNet++, R01) fixed from the first step
+    if name == 'uw_fixed':      return FixedWeightLoss(2.54, 4.64, 3.21)
+    if name == 'ced_d05':       return FixedWeightLoss(1.0, 0.0, 0.5)
+    if name == 'ced_d2':        return FixedWeightLoss(1.0, 0.0, 2.0)
     if name == 'adaptive':      return AdaptiveFocalDiceLoss()
     if name == 'lovasz':        return CEPlusLoss('lovasz')
     if name == 'focal_tversky': return CEPlusLoss('focal_tversky')
     if name == 'unified_focal': return UnifiedFocalLoss()
     if name == 'dwa':           return DWALoss()
+    if name == 'famo':          return FAMOLoss()
+    if name == 'default':       return build_default_criterion()    # week7 methods: their own paper's loss
     raise ValueError(name)
 
 criterion = build_criterion(LOSS).to(DEVICE)
-optimizer = torch.optim.AdamW(list(model.parameters()) + list(criterion.parameters()),
-                              lr=LR, weight_decay=WEIGHT_DECAY)
-scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=EPOCHS, eta_min=1e-6)
+criterion = attach_aux(criterion)     # auxiliary outputs (LOGCAN++, EoMT); no-op for the smp models
+optimizer, scheduler, SCHED_PER_ITER = build_optimizer(model, criterion)
 scaler = torch.amp.GradScaler('cuda', enabled=USE_AMP and AMP_DTYPE_T == torch.float16)
 print(f'[LOSS] {LOSS} -> {type(criterion).__name__} | initial weights {criterion.get_weights()}')
 '''))
@@ -472,14 +1015,16 @@ def metrics_from_cm(cm):
 CELLS.append(('code', r'''# ============================================================
 # RESUME (only if RESUME_DIR is set)
 # ============================================================
-import csv, json
+import csv, json, re
 
 LOG_FILE = OUTPUT_DIR / 'training_log.csv'
 start_epoch, best_val_miou, best_epoch, no_improve = 1, -1.0, 0, 0
 
 def find_one(root, suffix):
-    """First file under root whose name ends with suffix (accepts e.g. R01_..._last.pth)."""
-    hits = sorted(p for p in Path(root).rglob('*') if p.is_file() and p.name.endswith(suffix))
+    """First file under root whose name ends with suffix (accepts e.g. R01_..._last.pth,
+    and browser copies such as R01_..._last (1).pth)."""
+    clean = lambda name: re.sub(r' \(\d+\)(?=\.[^.]+$|$)', '', name)
+    hits = sorted(p for p in Path(root).rglob('*') if p.is_file() and clean(p.name).endswith(suffix))
     return hits[0] if hits else None
 
 if RESUME_DIR:
@@ -495,7 +1040,13 @@ if RESUME_DIR:
     criterion.load_state_dict(ck['criterion_state_dict'])
     optimizer.load_state_dict(ck['optimizer_state_dict'])
     scheduler.load_state_dict(ck['scheduler_state_dict'])
-    scaler.load_state_dict(ck['scaler_state_dict'])
+    if scaler.is_enabled():
+        assert ck['scaler_state_dict'], ('Checkpoint was saved without a GradScaler (bfloat16 / no AMP) but this CONFIG '
+                                         "uses AMP_DTYPE='float16'. Set AMP_DTYPE to the dtype the run was trained with.")
+        scaler.load_state_dict(ck['scaler_state_dict'])
+    elif ck['scaler_state_dict']:
+        print('[WARN] checkpoint was trained with float16 + GradScaler; continuing in bfloat16 / no AMP. '
+              'State this precision switch (epoch %d) in the paper.' % ck['epoch'])
     rs = ck['random_states']
     random.setstate(rs['python']); np.random.set_state(rs['numpy'])
     torch.set_rng_state(rs['torch'].cpu())
@@ -523,6 +1074,7 @@ CELLS.append(('code', r'''# ====================================================
 import gc
 
 TRAINING_FINISHED = start_epoch > EPOCHS
+epoch = start_epoch - 1          # defined even when nothing is left to train (resume from the final last.pth -> test only)
 epoch_time = 0.0
 for epoch in range(start_epoch, EPOCHS + 1):
     t0 = time.time()
@@ -530,8 +1082,10 @@ for epoch in range(start_epoch, EPOCHS + 1):
     sums = {k: 0.0 for k in ('focal', 'dice', 'ce', 'w_focal', 'w_dice', 'w_ce')}
     train_loss, n_train, n_skipped = 0.0, 0, 0
     pbar = tqdm(train_loader, desc=f'E{epoch} [TRAIN]')
-    for imgs, masks in pbar:
+    for it, (imgs, masks) in enumerate(pbar):
         imgs, masks = imgs.to(DEVICE), masks.to(DEVICE)
+        if hasattr(model, 'on_train_step'):     # EoMT mask annealing, from the global step (resume-safe)
+            model.on_train_step((epoch - 1) * len(train_loader) + it, EPOCHS * len(train_loader))
         optimizer.zero_grad()
         with torch.amp.autocast('cuda', dtype=AMP_DTYPE_T, enabled=USE_AMP):
             out = model(imgs)
@@ -543,7 +1097,14 @@ for epoch in range(start_epoch, EPOCHS + 1):
                                    'resume from it, e.g. with AMP_DTYPE = "bfloat16".')
             continue
         scaler.scale(loss).backward()
+        if GRAD_CLIP:
+            scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_([p for g in optimizer.param_groups for p in g['params']], GRAD_CLIP)
         scaler.step(optimizer); scaler.update()
+        if SCHED_PER_ITER:
+            scheduler.step()
+        if hasattr(criterion, 'after_step'):    # FAMO: update the task logits from the loss decrease
+            criterion.after_step(model, imgs, masks)
         train_loss += loss.item(); n_train += 1
         for k in sums:
             sums[k] += comp[k]
@@ -557,17 +1118,27 @@ for epoch in range(start_epoch, EPOCHS + 1):
                            'Resume from it (e.g. with AMP_DTYPE = "bfloat16").')
     if n_skipped:
         print(f'  [WARN] skipped {n_skipped} batch(es) with a non-finite loss')
+    t_train = time.time() - t0
     model.eval(); criterion.eval()
     cm, val_loss = confusion(model, val_loader, f'E{epoch} [VAL]')
     miou, ious, _, _ = metrics_from_cm(cm)
     avg = {k: v / n_train for k, v in sums.items()}
     if hasattr(criterion, 'end_epoch'):
         criterion.end_epoch(avg)
-    scheduler.step()
+    if not SCHED_PER_ITER:
+        scheduler.step()
     epoch_time = time.time() - t0
     print(f'\n> Epoch {epoch:03d} | train {train_loss / n_train:.4f} | val {val_loss:.4f} | '
           f'mIoU {miou:.4f} | {epoch_time:.0f}s | weights F/D/CE '
           f"{avg['w_focal']:.3f}/{avg['w_dice']:.3f}/{avg['w_ce']:.3f}")
+    if globals().get('SMOKE', False):
+        est = t_train * FULL_TRAIN_BATCHES / len(train_loader) + (epoch_time - t_train) * FULL_VAL_BATCHES / len(val_loader)
+        print(f'  [SMOKE] a full epoch would take about {est / 60:.0f} min; {EPOCHS_FULL} epochs about '
+              f'{est * EPOCHS_FULL / 3600:.1f} h (epoch 1 includes warm-up overhead, read epoch 2)')
+        if torch.cuda.is_available():
+            print(f'  [SMOKE] peak GPU memory {torch.cuda.max_memory_allocated() / 2**30:.1f} GiB '
+                  f'of {torch.cuda.get_device_properties(0).total_memory / 2**30:.1f} GiB '
+                  f'({torch.cuda.get_device_name(0)})')
     with open(LOG_FILE, 'a', newline='') as f:
         csv.writer(f).writerow([epoch, train_loss / n_train, val_loss, miou,
                                 avg['w_focal'], avg['w_dice'], avg['w_ce'],
@@ -653,7 +1224,8 @@ else:
                  'precision': dict(zip(names, prec_t.tolist())),
                  'confusion_matrix': cm_test.tolist()},
     }
-    out_json = OUTPUT_DIR / f'results_{RUN_NAME}.json'
+    results['smoke'] = bool(globals().get('SMOKE', False))
+    out_json = OUTPUT_DIR / f"results_{RUN_NAME}{'_SMOKE' if results['smoke'] else ''}.json"
     json.dump(results, open(out_json, 'w'), indent=2)
     print(f'\nTEST mIoU (10 classes): {miou_t:.4f}   -> {out_json}')
     print(f"{'Class':<20}{'IoU':>8}{'Recall':>8}{'Prec':>8}")
@@ -782,7 +1354,9 @@ def nb_json(cells):
             'nbformat': 4, 'nbformat_minor': 5}
 
 def main():
-    for week, runs in RUNS.items():
+    weeks = sys.argv[1:] or list(RUNS)
+    for week in weeks:
+        runs = RUNS[week]
         d = ROOT / week
         d.mkdir(parents=True, exist_ok=True)
         for rid, model, loss, seed in runs:
@@ -790,7 +1364,9 @@ def main():
             run_name = f'{rid}_{model}_{loss}_s{seed}'
             cfg = dict(run_name=run_name, model=model, encoder=bb['encoder'], loss=loss, seed=seed,
                        amp=bb['amp'], amp_dtype=bb.get('amp_dtype', 'float16'), patience=PATIENCE_OVERRIDE.get((model, loss), bb['patience']),
-                       weight_dir=RESNET_DIR if bb['encoder'] == 'resnet50' else MIT_DIR)
+                       weight_dir={'resnet50': RESNET_DIR, 'mit_b4': MIT_DIR}.get(bb['encoder'], ''),
+                       lr=bb.get('lr', '1e-4'), wd=bb.get('wd', '1e-4'), epochs=bb.get('epochs', 50),
+                       recipe=bb.get('recipe', 'default'), grad_clip=bb.get('grad_clip', 0.0))
             cells = [(k, s.format(**cfg) if i == 1 else s) for i, (k, s) in enumerate(CELLS)]
             title = (f'# {run_name}\n\nModel **{model}/{bb["encoder"]}**, loss **{loss}**, seed **{seed}**.\n\n'
                      '1. Run all cells (Save Version -> Save & Run All).\n'

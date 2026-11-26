@@ -24,13 +24,17 @@ import matplotlib.pyplot as plt
 HERE = Path(__file__).resolve().parent
 BACKBONES = ['deeplabv3plus', 'segformer', 'upernet', 'unet', 'manet', 'unetpp']
 BB_LABEL = {'deeplabv3plus': 'DeepLabV3+', 'segformer': 'SegFormer', 'upernet': 'UPerNet',
-            'unet': 'UNet', 'manet': 'MA-Net', 'unetpp': 'UNet++'}
+            'unet': 'UNet', 'manet': 'MA-Net', 'unetpp': 'UNet++',
+            'uavidpp': 'UAVid++ (DINOv3-L)', 'eomt': 'EoMT (DINOv2-L)', 'logcanpp': 'LOGCAN++ (RepViT-M2.3)'}
+RECENT = ['uavidpp', 'eomt', 'logcanpp']          # week7, E1
+RECENT_LOSSES = ['default', 'ced', 'unified_focal']
 ABLATION = ['ce', 'ced', 'cef', 'cefd', 'adaptive']
 LOSS_LABEL = {'ce': 'Exp 1: CE (baseline)', 'ced': 'Exp 2-CED: CE + Dice', 'cef': 'Exp 2-CEF: CE + Focal',
               'cefd': 'Exp 2-CEFD: CE + Focal + Dice (1:1:1)', 'adaptive': 'Exp 3: Uncertainty-weighted',
               'lovasz': 'CE + Lov\\\'{a}sz-Softmax', 'focal_tversky': 'CE + Focal-Tversky',
-              'unified_focal': 'Unified Focal loss', 'dwa': 'DWA (CE, Focal, Dice)'}
-BASELINE_ORDER = ['ce', 'ced', 'lovasz', 'focal_tversky', 'unified_focal', 'dwa', 'cefd', 'adaptive']
+              'unified_focal': 'Unified Focal loss', 'dwa': 'DWA (CE, Focal, Dice)',
+              'famo': 'FAMO (CE, Focal, Dice)', 'default': "Method's own loss"}
+BASELINE_ORDER = ['ce', 'ced', 'lovasz', 'focal_tversky', 'unified_focal', 'dwa', 'famo', 'cefd', 'adaptive']
 CLASSES = ['Sky', 'Deciduous_trees', 'Coniferous_trees', 'Fallen_trees', 'Dirt_ground',
            'Ground_vegetation', 'Rocks', 'Building', 'Fence', 'Car']
 CLASS_LABEL = {'Sky': 'Sky', 'Deciduous_trees': 'Deciduous', 'Coniferous_trees': 'Coniferous',
@@ -47,23 +51,26 @@ plt.rcParams.update({
     'font.family': 'serif', 'font.serif': ['Times New Roman', 'DejaVu Serif'], 'font.size': 9,
     'axes.edgecolor': INK_MUTED, 'axes.labelcolor': INK, 'xtick.color': INK_MUTED, 'ytick.color': INK_MUTED,
     'axes.spines.top': False, 'axes.spines.right': False, 'axes.grid': True, 'grid.color': GRID,
-    'grid.linewidth': 0.6, 'legend.frameon': False, 'savefig.dpi': 300, 'savefig.bbox': 'tight',
+    'grid.linewidth': 0.6, 'legend.frameon': False, 'savefig.dpi': 500, 'savefig.bbox': 'tight',
 })
 
 
 # ------------------------------------------------------------------ loading
-def load(results_dir):
+def load(results_dir, seeds=None):
     runs = json.loads((HERE / 'legacy_results.json').read_text())
     retrained = {(r['model'], r['loss'], r['seed']) for r in runs}
     for p in sorted(Path(results_dir).rglob('results_*.json')):
         r = json.loads(p.read_text())
+        if r.get('smoke'):                 # SMOKE = True check runs of the week7 notebooks
+            continue
         key = (r['model'], r['loss'], r['seed'])
         runs = [x for x in runs if (x['model'], x['loss'], x['seed']) != key]   # new run replaces legacy
         runs.append(r)
         retrained.discard(key)
     by = defaultdict(list)
     for r in runs:
-        by[(r['model'], r['loss'])].append(r)
+        if seeds is None or r['seed'] in seeds:
+            by[(r['model'], r['loss'])].append(r)
     return by
 
 
@@ -164,7 +171,34 @@ def table_small_objects(by):
     return '\n'.join(lines)
 
 
+def table_recent_methods(by):
+    """E1: recent methods trained with their own loss, wCE + Dice and the Unified Focal loss (test mIoU and the
+    IoU of the two thinnest classes). UNet++ (this study's best backbone) is listed for reference."""
+    cols = [(l, c) for l in RECENT_LOSSES for c in ('miou', 'Fallen_trees', 'Fence')]
+    head1 = 'Method & ' + ' & '.join(f'\\multicolumn{{3}}{{c}}{{{LOSS_LABEL[l]}}}' for l in RECENT_LOSSES) + ' \\\\'
+    rules = ' '.join(f'\\cmidrule(lr){{{2 + 3 * i}-{4 + 3 * i}}}' for i in range(len(RECENT_LOSSES)))
+    head2 = ' & ' + ' & '.join('mIoU & Fallen & Fence' for _ in RECENT_LOSSES) + ' \\\\'
+    lines = ['\\begin{tabular}{l' + 'c' * len(cols) + '}', '\\toprule', head1, rules, head2, '\\midrule']
+    for m in RECENT + ['unetpp']:
+        if m == 'unetpp':
+            lines.append('\\midrule')
+        cells = []
+        for l, c in cols:
+            rs = [r for r in by.get((m, l), []) if c == 'miou' or 'iou' in r['test']]
+            if not rs:
+                cells.append('--'); continue
+            cells.append(fmt(*stat(rs, (lambda r: r['test']['miou']) if c == 'miou' else (lambda r, c=c: r['test']['iou'][c]))))
+        lines.append(f'{BB_LABEL[m]} & ' + ' & '.join(cells) + ' \\\\')
+    lines += ['\\bottomrule', '\\end{tabular}']
+    return '\n'.join(lines)
+
+
 # ------------------------------------------------------------------ figures
+def save(fig, stem):
+    """PNG for previews, vector PDF for the journal (IVC asks for vector line art)."""
+    fig.savefig(stem.with_suffix('.png')); fig.savefig(stem.with_suffix('.pdf'))
+
+
 def fig_loss_weights(log_csv, out):
     rows = list(csv.DictReader(open(log_csv)))
     ep = [int(r['epoch']) for r in rows]
@@ -177,7 +211,7 @@ def fig_loss_weights(log_csv, out):
                     va='center', color=INK, fontsize=8)
     ax.set_xlabel('Epoch'); ax.set_ylabel(r'Effective weight $w_k = \frac{1}{2}e^{-s_k}$')
     ax.set_xlim(1, ep[-1] + 9); ax.set_ylim(0, None)
-    fig.savefig(out / 'fig_loss_weights_convergence.png'); plt.close(fig)
+    save(fig, out / 'fig_loss_weights_convergence'); plt.close(fig)
 
 
 def fig_ablation(by, out):
@@ -198,7 +232,7 @@ def fig_ablation(by, out):
     ax.set_yticklabels([BB_LABEL[b] for b in reversed(BACKBONES)])
     ax.set_xlabel('Test mIoU (%)'); ax.grid(axis='y', visible=False)
     ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.18), ncol=2, fontsize=8)
-    fig.savefig(out / 'fig_ablation_dotplot.png'); plt.close(fig)
+    save(fig, out / 'fig_ablation_dotplot'); plt.close(fig)
 
 
 def fig_small_objects(by, out, model='unetpp'):
@@ -218,7 +252,7 @@ def fig_small_objects(by, out, model='unetpp'):
         ax.set_ylabel(ylab); ax.set_title(title, fontsize=9, color=INK, loc='left'); ax.grid(axis='x', visible=False)
     handles, labels = axes[0].get_legend_handles_labels()
     fig.legend(handles, labels, loc='upper center', ncol=2, fontsize=8, bbox_to_anchor=(0.5, 1.06))
-    fig.tight_layout(); fig.savefig(out / 'fig_small_object_tradeoff.png'); plt.close(fig)
+    fig.tight_layout(); save(fig, out / 'fig_small_object_tradeoff'); plt.close(fig)
 
 
 def main():
@@ -226,12 +260,15 @@ def main():
     ap.add_argument('--results', default=str(HERE.parent / 'results'))
     ap.add_argument('--out', default=str(HERE.parent / 'out'))
     ap.add_argument('--weights-log', default=None, help='training_log.csv for Fig. 3 (UNet++ Exp3 seed 123)')
+    ap.add_argument('--seeds', type=int, nargs='*', default=None,
+                    help='only use these seeds (e.g. --seeds 123 for an interim single-seed version)')
     args = ap.parse_args()
     out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
-    by = load(args.results)
+    by = load(args.results, args.seeds)
 
     for name, fn in [('table_ablation', table_ablation), ('table_baselines', table_baselines),
-                     ('table_per_class', table_per_class), ('table_small_objects', table_small_objects)]:
+                     ('table_per_class', table_per_class), ('table_small_objects', table_small_objects),
+                     ('table_recent_methods', table_recent_methods)]:
         (out / f'{name}.tex').write_text(fn(by), encoding='utf-8'); print('wrote', name)
     fig_ablation(by, out); print('wrote fig_ablation_dotplot')
     fig_small_objects(by, out)
