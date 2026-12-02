@@ -1,0 +1,10 @@
+# Local environment: notebook generation, CPU smoke tests, tables and figures.
+# Training itself runs on Kaggle (see docs/reproducibility.md).
+# CPU-only torch:  pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch>=2.1
+segmentation-models-pytorch==0.5.0   # same version as the Kaggle offline packages
+albumentations>=2.0
+numpy
+pillow
+matplotlib
+tqdm

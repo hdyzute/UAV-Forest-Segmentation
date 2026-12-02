@@ -36,3 +36,25 @@ Thumbs.db
 # Internal thesis and edit checklist files (not pushed to public GitHub)
 UAV/
 danh_sach_loi_can_sua.md
+
+# Generated paper artefacts (rebuild with kbs_runs/tools/make_tables_figures.py)
+kbs_runs/out/
+
+# Local run outputs (smoke tests, notebooks run outside Kaggle)
+outputs/
+download/
+results_*_SMOKE.json
+
+# Python environments
+.venv/
+venv/
+
+# LaTeX build files
+*.aux
+*.log
+*.out
+*.synctex.gz
+*.fdb_latexmk
+*.fls
+*.bbl
+*.blg

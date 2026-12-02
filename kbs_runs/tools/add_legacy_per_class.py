@@ -5,7 +5,8 @@ import re
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SRC = HERE.parents[1] / 'sunny+overcast'
+SRC = HERE.parents[1] / 'legacy' / 'combined'   # was sunny+overcast/ (unet++ -> unetpp) before the reorganisation
+# The UPerNet and MA-Net legacy notebooks are not in this repository; their entries are skipped.
 NOTEBOOKS = {
     ('deeplabv3plus', 'ced'): 'deeplabv3plus/exp2-CED/deeplabv3-ced.ipynb',
     ('deeplabv3plus', 'cef'): 'deeplabv3plus/exp2-CEF/deeplabv3-cef.ipynb',
@@ -17,14 +18,16 @@ NOTEBOOKS = {
     ('unet', 'cef'): 'unet/exp2-CEF/unet-cef.ipynb',
     ('manet', 'ced'): 'ma-net/exp2-CED/ma-net-CED.ipynb',
     ('manet', 'cef'): 'ma-net/exp2-CEF/manet-cef.ipynb',
-    ('unetpp', 'ced'): 'unet++/exp2-CED/unetpp-ced-s123.ipynb',
-    ('unetpp', 'cef'): 'unet++/exp2-CEF/unetpp-cef-s123.ipynb',
+    ('unetpp', 'ced'): 'unetpp/exp2-CED/unetpp-ced-s123.ipynb',
+    ('unetpp', 'cef'): 'unetpp/exp2-CEF/unetpp-cef-s123.ipynb',
 }
 NAMES = ['Sky', 'Deciduous_trees', 'Coniferous_trees', 'Fallen_trees', 'Dirt_ground',
          'Ground_vegetation', 'Rocks', 'Building', 'Fence', 'Car']
 
 legacy = json.loads((HERE / 'legacy_results.json').read_text())
 for (model, loss), rel in NOTEBOOKS.items():
+    if not (SRC / rel).exists():
+        print(f'  [missing notebook, kept as is] {model} {loss}: {rel}'); continue
     nb = json.loads((SRC / rel).read_text(encoding='utf-8'))
     out = '\n'.join(''.join(o.get('text', [])) for c in nb['cells'] if c['cell_type'] == 'code'
                     for o in c.get('outputs', []) if 'text' in o)

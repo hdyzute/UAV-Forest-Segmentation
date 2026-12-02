@@ -1,0 +1,3 @@
+# Archived evidence: never convert line endings (several files mix LF and CRLF;
+# core.autocrlf would otherwise rewrite them on checkout and on re-add).
+legacy/** -text

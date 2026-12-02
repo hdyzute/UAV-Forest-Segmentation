@@ -1,5 +1,10 @@
 # KBS re-runs — checklist
 
+Active pipeline of the repository (overview: [`../README.md`](../README.md); run registry and naming across manuscript
+versions: [`../docs/experiments.md`](../docs/experiments.md); seeds, logging and checks:
+[`../docs/reproducibility.md`](../docs/reproducibility.md)).
+Week 7 (recent methods: UAVid++, EoMT, LOGCAN++) has its own instructions in [`week7/README.md`](week7/README.md).
+
 All notebooks come from one template (`tools/build_notebooks.py`). They differ **only in the CONFIG cell**.
 Shared settings: AdamW, lr 1e-4, **weight decay 1e-4**, cosine schedule to 1e-6, 50 epochs, batch 4,
 768×1280, ENet weights fixed (no 2 h `compute_class_weights`), `NUM_WORKERS = 32`.
@@ -68,8 +73,10 @@ and R01; set frames and crop positions in its CONFIG cell.
 | File | Purpose |
 |---|---|
 | `tools/build_notebooks.py` | regenerates all run notebooks (edit `RUNS` to add runs) |
+| `tools/audit_legacy_notebooks.py`, `tools/audit_paper_traceability.py` | read-only audit of the archived notebooks and of the first draft's numbers (see `../docs/final_audit.md`) |
+| `tools/check_notebooks_in_sync.py` | checks that week1–3 and `figures/` are exactly what the generators produce (no torch needed) |
 | `tools/smoke_test_losses.py` | CPU check of every loss (original formulas reproduced, gradients finite, resume state) |
 | `tools/smoke_test_pipeline.py` | CPU end-to-end test: train → time-limit stop → resume → test → JSON |
 | `tools/make_tables_figures.py` | tables + Figures 3–5 from `results/` |
-| `tools/build_legacy_results.py`, `tools/add_legacy_per_class.py` | build `legacy_results.json` from the manuscript and the old notebooks |
+| `tools/build_legacy_results.py`, `tools/add_legacy_per_class.py` | build `legacy_results.json` from the manuscript (`submission_kbs_final/main.tex`, not in this repository) and the archived notebooks in `../legacy/combined/` |
 | `tools/build_qualitative_notebook.py` | regenerates `figures/make_qualitative.ipynb` |
