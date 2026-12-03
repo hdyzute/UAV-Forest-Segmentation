@@ -17,18 +17,51 @@ Within a method, only the loss changes; each method keeps its authors' optimizer
 
 All runs: bf16 autocast, no early stopping (fixed schedule), the checkpoint with the best validation mIoU is tested.
 
+## Notebooks in this folder
+
+Only **R34, R35** (UAVid++) and **R39, R40, R41** (LOGCAN++) are here (R33 and R36–R38 are not yet). All five have
+already run and stopped at `[TIME LIMIT]`; their `last.pth` is on Kaggle (table below), so each one is **resumed**.
+
 ## Kaggle inputs
 
-Attach, in addition to the usual inputs (the 5 Forest datasets and the offline packages):
+### 1. Common to all five notebooks
 
-| What | Where to get it | Notes |
+| Dataset | Role | Mount path (hard-coded in the notebook) |
 |---|---|---|
-| **Code** (one dataset each, upload the repository as is) | `facebookresearch/dinov3` (commit 6876159), `vivichiciudean/uavidplusplus-code` (77134a3), `tue-mps/eomt` (aa017c3), `xwmaxwma/rssegmentation` (edf275f) | The notebooks import the authors' files directly; the code is not copied into this repository (UAVid++ is CC BY-NC-SA 4.0, rssegmentation has no license file). Commits are the ones the notebooks were written against. |
-| **DINOv3 ViT-L/16 LVD-1689M** (UAVid++ runs) | Either Meta's original file (DINOv3 form, e-mailed links): `dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth`; or the Hugging Face copy `facebook/dinov3-vitl16-pretrain-lvd1689m`: `config.json` + `model.safetensors` in one dataset | Gated, DINOv3 License. The Hugging Face copy is converted back to the official keys in the notebook (`dinov3_state_dict_from_hf`); `tools/check_dinov3_hf_loader.py` shows identical features to the original format. Do not use the ViT-7B or SAT-493M repos. |
-| **DINOv2 ViT-L/14 reg4** (EoMT runs) | Hugging Face `timm/vit_large_patch14_reg4_dinov2.lvd142m`, file `model.safetensors` (1,217,515,128 bytes, SHA-256 c893d722…7def27) | The dataset name must contain `reg4-dinov2` or `reg4_dinov2` (the notebook searches for it; case and `-`/`_` are ignored). Apache-2.0. |
-| **RepViT-M2.3, distilled, 450 epochs** (LOGCAN++ runs) | GitHub `THU-MIG/RepViT`, release v1.0 (95,860,931 bytes) | File name must stay `repvit_m2_3_distill_450e.pth` (the name in the LOGCAN++ config). Checked: every parameter loads into the LOGCAN++ RepViT. |
+| [leehien12/uav-forest-sunny](https://www.kaggle.com/datasets/leehien12/uav-forest-sunny) | Sunny images | `/kaggle/input/datasets/leehien12/uav-forest-sunny` |
+| [leehien12/uav-forest-sunny-part1](https://www.kaggle.com/datasets/leehien12/uav-forest-sunny-part1) | Sunny images | `/kaggle/input/datasets/leehien12/uav-forest-sunny-part1` |
+| [khesng/uav-forest-sunny-next](https://www.kaggle.com/datasets/khesng/uav-forest-sunny-next) | Sunny images | `/kaggle/input/datasets/khesng/uav-forest-sunny-next` |
+| [hinlphmhng/uav-forest-overcast-1](https://www.kaggle.com/datasets/hinlphmhng/uav-forest-overcast-1) | Overcast images | `/kaggle/input/datasets/hinlphmhng/uav-forest-overcast-1` |
+| [hinlphmhng/uav-forest-overcast-2](https://www.kaggle.com/datasets/hinlphmhng/uav-forest-overcast-2) | Overcast images | `/kaggle/input/datasets/hinlphmhng/uav-forest-overcast-2` |
+| [hinlphmhng/uav-seg-offline-assets](https://www.kaggle.com/datasets/hinlphmhng/uav-seg-offline-assets) | Offline pip packages (smp, albumentations, …) | `/kaggle/input/datasets/hinlphmhng/uav-seg-offline-assets` |
 
-Files are found automatically anywhere under `/kaggle/input` (the Forest image datasets are skipped while searching).
+### 2. Per notebook: code, weights and checkpoint
+
+| Notebook | Code + weights to attach | Checkpoint to attach | `RESUME_DIR` (CONFIG cell) |
+|---|---|---|---|
+| `R34_uavidpp_ced_s123` | [1-dinov3-code](https://www.kaggle.com/datasets/itmeagain77/1-dinov3-code), [2-uavidplusplus-code](https://www.kaggle.com/datasets/itmeagain77/2-uavidplusplus-code), [7-dinov3-vitl16-pretrain-lvd1689m](https://www.kaggle.com/datasets/itmeagain77/7-dinov3-vitl16-pretrain-lvd1689m) | [honghiendeptrai/r34-checkpoint-3](https://www.kaggle.com/datasets/honghiendeptrai/r34-checkpoint-3) | `/kaggle/input/datasets/honghiendeptrai/r34-checkpoint-3` |
+| `R35_uavidpp_unified_focal_s123` | same as R34 | [itmeagain77/r35-checkpoint-3](https://www.kaggle.com/datasets/itmeagain77/r35-checkpoint-3) | `/kaggle/input/datasets/itmeagain77/r35-checkpoint-3` |
+| `R39_logcanpp_default_s123` | [4-rssegmentation](https://www.kaggle.com/datasets/itmeagain77/4-rssegmentation), [6-repvit](https://www.kaggle.com/datasets/itmeagain77/6-repvit) | [phmnguynkimquyn/r39-checkpoint-4](https://www.kaggle.com/datasets/phmnguynkimquyn/r39-checkpoint-4) | `/kaggle/input/datasets/phmnguynkimquyn/r39-checkpoint-4` |
+| `R40_logcanpp_ced_s123` | same as R39 | [wennni/r40-checkpoint-4](https://www.kaggle.com/datasets/wennni/r40-checkpoint-4) | `/kaggle/input/datasets/wennni/r40-checkpoint-4` |
+| `R41_logcanpp_unified_focal_s123` | same as R39 | [kimquyn050/r41-checkpoint-4](https://www.kaggle.com/datasets/kimquyn050/r41-checkpoint-4) | `/kaggle/input/datasets/kimquyn050/r41-checkpoint-4` |
+
+- Attach **only the checkpoint of that run**: the RESUME cell takes the first `*last.pth` under `RESUME_DIR`, and
+  attaching another run's checkpoint invites a wrong path.
+- Check the mount path in the Input panel (copy path). If Kaggle mounts it elsewhere (e.g. `/kaggle/input/r34-checkpoint-3`),
+  put that path in `RESUME_DIR`. A `.pth` that Kaggle unpacked into a folder is zipped back automatically.
+- **Not needed** for these five notebooks: `3-eomt-code`, `5-vit-large-patch14-reg4-dinov2` (EoMT, R36–R38),
+  `resnet50-pytorch-weights`, `smp-mit-b4-weights`, `r10-checkpoint`.
+
+Code and weights are found automatically anywhere under `/kaggle/input` (the Forest image datasets are skipped while
+searching), so the dataset names do not matter for them:
+
+| Dataset | What the notebook looks for | Source |
+|---|---|---|
+| 1-dinov3-code | `hub/backbones.py` + `models/vision_transformer.py` | `facebookresearch/dinov3` (commit 6876159) |
+| 2-uavidplusplus-code | `code/segmentation_heads.py` | `vivichiciudean/uavidplusplus-code` (77134a3), CC BY-NC-SA 4.0 |
+| 7-dinov3-vitl16-pretrain-lvd1689m | `config.json` + `model.safetensors` (Hugging Face `facebook/dinov3-vitl16-pretrain-lvd1689m`), or Meta's `dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth` | Gated, DINOv3 License; the HF copy is converted back to the official keys (`dinov3_state_dict_from_hf`) |
+| 4-rssegmentation | `rsseg/models/segheads/logcanplus_head.py` | `xwmaxwma/rssegmentation` (edf275f), no license file |
+| 6-repvit | `repvit_m2_3_distill_450e.pth` (name must stay as is) | GitHub `THU-MIG/RepViT`, release v1.0 |
 The notebooks also need `timm`, `transformers` (EoMT loss: `Mask2FormerLoss`), `scipy`, `einops` (LOGCAN++) and
 `safetensors`. They are normally pre-installed on Kaggle; if an import fails, add the wheel to the offline packages.
 
@@ -37,16 +70,21 @@ GPU: bf16 is required, so no T4/P100. On a 24 GB card (L4) EoMT runs with activa
 in the backward pass instead of stored. Outputs and gradients are identical (`tools/check_eomt_checkpointing.py`),
 at the cost of roughly one extra forward pass per step. The SMOKE run prints the peak GPU memory.
 
-## How to run
+## How to run (resume from the checkpoints above)
 
-1. **SMOKE first, once per method** (R33, R36, R39): set `SMOKE = True` in the CONFIG cell and Run All (a few minutes).
-   It trains 2 epochs on 64 frames and prints `[SMOKE] a full epoch would take about … min; N epochs about … h`
-   (read the value of epoch 2). Send that line. The SMOKE result is written as `results_<RUN>_SMOKE.json` and is not used.
-2. If the estimate is far above ~25 h per run, tell us before starting: the epoch count will be reduced for all three
-   objectives of that method (the comparison within a method stays fair).
-3. Set `SMOKE = False`, Save Version → Save & Run All. Resume after `[TIME LIMIT]` exactly as for the other weeks
-   (`RESUME_DIR`). A resume from a `last.pth` of the final epoch now runs only the test.
-4. Download `<RUN>_logs.zip` (results JSON, training log) into `../results/`.
+1. Import the notebook into Kaggle. Add Input: the 6 common datasets (section 1) and the row of that notebook in
+   section 2 (code + weights + its own checkpoint).
+2. In the CONFIG cell: keep `SMOKE = False` and set `RESUME_DIR` to the value of section 2, e.g. for R34:
+   ```python
+   RESUME_DIR   = '/kaggle/input/datasets/honghiendeptrai/r34-checkpoint-3'
+   ```
+   Do not change anything else (same LR, EPOCHS, seed as the first session).
+3. Accelerator: a GPU with bf16 (L4 or better; no T4/P100). Internet can stay off.
+4. Save Version → Save & Run All. The RESUME cell prints `[RESUME] …: from epoch N | best … @ epoch …`; check that N
+   continues the previous session. A `last.pth` of the final epoch runs only the test.
+5. If it stops again with `[TIME LIMIT]`: create a new dataset from this version's output (e.g. `r34-checkpoint-5`),
+   attach it **instead of** the old checkpoint, update `RESUME_DIR` (and this README), run again.
+6. When finished, download `<RUN>_logs.zip` (results JSON, training log) into `../results/`.
 
 ## What differs from each method's own setup (state in the paper)
 
