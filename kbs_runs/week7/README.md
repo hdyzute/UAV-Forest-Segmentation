@@ -1,8 +1,5 @@
 # Week 7: E1, recent methods × objectives (UAVid++, EoMT, LOGCAN++)
 
-> Repository note: the template that generated these notebooks and the tools referenced below
-> (`tools/smoke_test_external.py`, `tools/check_dinov3_hf_loader.py`, `tools/check_eomt_checkpointing.py`,
-> `../RESUBMIT_PLAN.md`) and runs R33, R36–R38 are not in this repository yet.
 
 Answers the IVC editor's request for comparisons with 2025–2026 methods (see `../RESUBMIT_PLAN.md`).
 Each method is trained on Forest Inspection (same split, 768 × 1280, augmentation, batch 4, seed 123) with three
@@ -19,8 +16,9 @@ All runs: bf16 autocast, no early stopping (fixed schedule), the checkpoint with
 
 ## Notebooks in this folder
 
-Only **R34, R35** (UAVid++) and **R39, R40, R41** (LOGCAN++) are here (R33 and R36–R38 are not yet). All five have
-already run and stopped at `[TIME LIMIT]`; their `last.pth` is on Kaggle (table below), so each one is **resumed**.
+All nine notebooks (R33–R41) are here. **R34, R35** (UAVid++) and **R39, R40, R41** (LOGCAN++) have already run and
+stopped at `[TIME LIMIT]`; their `last.pth` is on Kaggle (table below), so each one is **resumed**. The inputs for
+R33 (as R34) and R36–R38 (EoMT: `3-eomt-code`, `5-vit-large-patch14-reg4-dinov2`) are not listed with a checkpoint.
 
 ## Kaggle inputs
 
