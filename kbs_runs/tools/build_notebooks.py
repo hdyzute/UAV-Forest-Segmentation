@@ -1,7 +1,7 @@
 """Generate one Kaggle notebook per planned run from a single template.
 
 Usage:  python build_notebooks.py [week ...]
-Writes week1/ ... week5/ next to this tools/ folder (only the listed weeks if given).
+Writes week1/ ... week8/ next to this tools/ folder (only the listed weeks if given).
 Only the CONFIG cell differs between notebooks; everything else is identical.
 """
 import json
@@ -68,6 +68,15 @@ RUNS = {
         ('R33', 'uavidpp', 'default', 123), ('R34', 'uavidpp', 'ced', 123), ('R35', 'uavidpp', 'unified_focal', 123),
         ('R36', 'eomt', 'default', 123), ('R37', 'eomt', 'ced', 123), ('R38', 'eomt', 'unified_focal', 123),
         ('R39', 'logcanpp', 'default', 123), ('R40', 'logcanpp', 'ced', 123), ('R41', 'logcanpp', 'unified_focal', 123),
+    ],
+    # E1 seeds 42 and 2026 (see week8/README.md), same settings as week7. Priority: LOGCAN++, UAVid++, EoMT.
+    'week8': [
+        ('R42', 'logcanpp', 'default', 42), ('R43', 'logcanpp', 'ced', 42), ('R44', 'logcanpp', 'unified_focal', 42),
+        ('R45', 'logcanpp', 'default', 2026), ('R46', 'logcanpp', 'ced', 2026), ('R47', 'logcanpp', 'unified_focal', 2026),
+        ('R48', 'uavidpp', 'default', 42), ('R49', 'uavidpp', 'ced', 42), ('R50', 'uavidpp', 'unified_focal', 42),
+        ('R51', 'uavidpp', 'default', 2026), ('R52', 'uavidpp', 'ced', 2026), ('R53', 'uavidpp', 'unified_focal', 2026),
+        ('R54', 'eomt', 'default', 42), ('R55', 'eomt', 'ced', 42), ('R56', 'eomt', 'unified_focal', 42),
+        ('R57', 'eomt', 'default', 2026), ('R58', 'eomt', 'ced', 2026), ('R59', 'eomt', 'unified_focal', 2026),
     ],
 }
 
@@ -459,6 +468,8 @@ class EoMTSemantic(nn.Module):
     # Values and gradients are unchanged (tools/check_eomt_checkpointing.py); it is what lets ViT-L at 768 x 1280,
     # batch 4, fit on a 24 GB GPU.
     GRAD_CKPT = True
+    if torch.cuda.is_available() and torch.cuda.get_device_properties(0).total_memory >= 70 * 2**30:
+        GRAD_CKPT = False      # 80-96 GB GPU (A100/H100 80 GB, RTX PRO 6000): activations fit, about 25% faster, same values
 
     def _ckpt(self, fn, *args):
         if self.GRAD_CKPT and self.training and torch.is_grad_enabled():
@@ -541,6 +552,7 @@ def build_external_model(name):
     if name == 'uavidpp':
         return UAVidppDinoV3UNet(NUM_CLASSES, IMG_SIZE)
     if name == 'eomt':
+        print(f'[EoMT] activation checkpointing {"on" if EoMTSemantic.GRAD_CKPT else "off (large GPU)"}')
         return EoMTSemantic(NUM_CLASSES, IMG_SIZE)
     if name == 'logcanpp':
         assert IMG_SIZE[0] % 128 == 0 and IMG_SIZE[1] % 128 == 0, 'LOGCAN++ needs H, W divisible by 32 x 4 patches'
@@ -1015,17 +1027,41 @@ def metrics_from_cm(cm):
 CELLS.append(('code', r'''# ============================================================
 # RESUME (only if RESUME_DIR is set)
 # ============================================================
-import csv, json, re
+import csv, json, re, zipfile
 
 LOG_FILE = OUTPUT_DIR / 'training_log.csv'
 start_epoch, best_val_miou, best_epoch, no_improve = 1, -1.0, 0, 0
+clean_name = lambda name: re.sub(r' \(\d+\)(?=\.[^.]+$|$)', '', name)
+
+def repack_unzipped_pth(root, suffix):
+    """A .pth file is a zip archive, and Kaggle unpacks zip archives when a dataset is created: R01_..._last.pth
+    then arrives as a folder R01_..._last/last/{data.pkl, data/0, data/1, ..., version}. Zip that folder back
+    into a .pth file (stored, byte for byte) and return its path; None if there is no such folder."""
+    if not suffix.endswith('.pth'):
+        return None
+    stem = suffix[:-len('.pth')]
+    for pkl in sorted(Path(root).rglob('data.pkl')):
+        rec, top = pkl.parent, pkl.parent.parent      # rec = record folder inside the archive, top = unpacked folder
+        if not ((rec / 'version').is_file() or (rec / '.data' / 'version').is_file()):
+            continue
+        if not (clean_name(rec.name).endswith(stem) or clean_name(top.name).endswith(stem)):
+            continue
+        name = clean_name(top.name) if clean_name(top.name).endswith(stem) else f'{clean_name(top.name)}_{stem}'
+        out = OUTPUT_DIR.parent / 'repacked' / f'{name}.pth'
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(out, 'w', zipfile.ZIP_STORED) as z:
+            for p in sorted(rec.rglob('*')):
+                if p.is_file():
+                    z.write(p, arcname=p.relative_to(top).as_posix())
+        print(f'[RESUME] {top.relative_to(root)}/ is a {suffix} that Kaggle unpacked; zipped it back to {out}')
+        return out
+    return None
 
 def find_one(root, suffix):
     """First file under root whose name ends with suffix (accepts e.g. R01_..._last.pth,
-    and browser copies such as R01_..._last (1).pth)."""
-    clean = lambda name: re.sub(r' \(\d+\)(?=\.[^.]+$|$)', '', name)
-    hits = sorted(p for p in Path(root).rglob('*') if p.is_file() and clean(p.name).endswith(suffix))
-    return hits[0] if hits else None
+    and browser copies such as R01_..._last (1).pth). Falls back to a .pth that Kaggle unpacked into a folder."""
+    hits = sorted(p for p in Path(root).rglob('*') if p.is_file() and clean_name(p.name).endswith(suffix))
+    return hits[0] if hits else repack_unzipped_pth(root, suffix)
 
 if RESUME_DIR:
     rd = Path(RESUME_DIR)
