@@ -131,7 +131,7 @@ def table_baselines(by, model='unetpp'):
 def table_per_class(by):
     cols = []
     for b in BACKBONES:
-        for l in (['ce', 'cefd', 'adaptive'] if b in ('manet', 'unetpp') else ['ce', 'adaptive']):
+        for l in ['ce', 'cefd', 'adaptive']:   # cefd only where it was run (week9 adds the other four)
             r = seed123(by, b, l)
             if r is not None and 'iou' in r['test']:
                 cols.append((b, l, r))

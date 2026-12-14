@@ -1,7 +1,7 @@
 """Generate one Kaggle notebook per planned run from a single template.
 
 Usage:  python build_notebooks.py [week ...]
-Writes week1/ ... week8/ next to this tools/ folder (only the listed weeks if given).
+Writes week1/ ... week9/ next to this tools/ folder (only the listed weeks if given).
 Only the CONFIG cell differs between notebooks; everything else is identical.
 """
 import json
@@ -77,6 +77,12 @@ RUNS = {
         ('R51', 'uavidpp', 'default', 2026), ('R52', 'uavidpp', 'ced', 2026), ('R53', 'uavidpp', 'unified_focal', 2026),
         ('R54', 'eomt', 'default', 42), ('R55', 'eomt', 'ced', 42), ('R56', 'eomt', 'unified_focal', 42),
         ('R57', 'eomt', 'default', 2026), ('R58', 'eomt', 'ced', 2026), ('R59', 'eomt', 'unified_focal', 2026),
+    ],
+    # Static 1:1:1 on the four remaining architectures, and MA-Net CE + Dice seeds 42/2026 (see week9/README.md).
+    'week9': [
+        ('R60', 'deeplabv3plus', 'cefd', 123), ('R61', 'segformer', 'cefd', 123),
+        ('R62', 'upernet', 'cefd', 123), ('R63', 'unet', 'cefd', 123),
+        ('R64', 'manet', 'ced', 42), ('R65', 'manet', 'ced', 2026),
     ],
 }
 
