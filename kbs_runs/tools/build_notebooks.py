@@ -84,6 +84,12 @@ RUNS = {
         ('R62', 'upernet', 'cefd', 123), ('R63', 'unet', 'cefd', 123),
         ('R64', 'manet', 'ced', 42), ('R65', 'manet', 'ced', 2026),
     ],
+    # Seed-123 runs whose original notebook did not follow the shared protocol (see week11/README.md).
+    'week11': [
+        ('R66', 'manet', 'ce', 123), ('R67', 'manet', 'ced', 123), ('R68', 'manet', 'cef', 123),
+        ('R69', 'upernet', 'ce', 123),
+        ('R70', 'deeplabv3plus', 'ced', 123), ('R71', 'unet', 'ced', 123),
+    ],
 }
 
 # ---------------------------------------------------------------- template
@@ -1092,7 +1098,7 @@ if RESUME_DIR:
     rs = ck['random_states']
     random.setstate(rs['python']); np.random.set_state(rs['numpy'])
     torch.set_rng_state(rs['torch'].cpu())
-    torch.cuda.set_rng_state_all([s.cpu() for s in rs['cuda']])
+    torch.cuda.set_rng_state_all([s.cpu() for s in rs['cuda']][:torch.cuda.device_count()])
     start_epoch = ck['epoch'] + 1
     best_val_miou, best_epoch, no_improve = ck['best_val_miou'], ck['best_epoch'], ck['no_improve']
     for suffix, dst in [('best.pth', CKPT_DIR / 'best.pth'), ('training_log.csv', LOG_FILE)]:
