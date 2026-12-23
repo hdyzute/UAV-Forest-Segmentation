@@ -1,7 +1,7 @@
 """Generate one Kaggle notebook per planned run from a single template.
 
 Usage:  python build_notebooks.py [week ...]
-Writes week1/ ... week9/ next to this tools/ folder (only the listed weeks if given).
+Writes week1/ ... week12/ next to this tools/ folder (only the listed weeks if given).
 Only the CONFIG cell differs between notebooks; everything else is identical.
 """
 import json
@@ -89,6 +89,12 @@ RUNS = {
         ('R66', 'manet', 'ce', 123), ('R67', 'manet', 'ced', 123), ('R68', 'manet', 'cef', 123),
         ('R69', 'upernet', 'ce', 123),
         ('R70', 'deeplabv3plus', 'ced', 123), ('R71', 'unet', 'ced', 123),
+    ],
+    # Seed-123 runs whose original training stopped before it was finished (see week12/README.md).
+    'week12': [
+        ('R72', 'unetpp', 'ce', 123),
+        ('R73', 'segformer', 'ce', 123), ('R74', 'segformer', 'ced', 123), ('R75', 'segformer', 'cef', 123),
+        ('R76', 'upernet', 'ced', 123), ('R77', 'upernet', 'cef', 123),
     ],
 }
 
